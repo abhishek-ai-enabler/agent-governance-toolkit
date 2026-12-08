@@ -20,8 +20,8 @@ pub use evaluation::{identity, with_transformed_target, HostEvaluation};
 pub use options::{RunOptions, ToolRunOptions};
 pub use results::{ModelRunResult, RunResult, ToolRunResult};
 use snapshot::{
-    effective_policy_target, enforce, model_call_snapshot, snapshot_with_value,
-    snapshot_with_values, tool_call_snapshot,
+    effective_policy_target, effective_snapshot_value, enforce, model_call_snapshot,
+    snapshot_with_value, snapshot_with_values, tool_call_snapshot,
 };
 pub use tool::{
     create_unsupported_framework_adapter, GuardedRigLikeTool, ProtectedTool, RigLikeTool,
@@ -601,9 +601,9 @@ impl AgentControl {
         )
     }
 
-    /// Returns the policy-transformed policy target when effects apply in enforce
-    /// mode, otherwise the original `raw` value. Only `allow` and `warn` verdicts
-    /// apply effects.
+    /// Returns the transformed policy target for a `transform` verdict in enforce
+    /// mode, otherwise the original `raw` value. This returns the selected target,
+    /// not the enclosing snapshot value reconstructed by the run helpers.
     pub fn effective_policy_target(
         &self,
         raw: JsonValue,
@@ -801,8 +801,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let effective_input =
-            effective_policy_target(input, &input_intervention_point_result, mode);
+        let effective_input = effective_snapshot_value(
+            input,
+            &input_intervention_point_result,
+            mode,
+            InterceptionPoint::Input,
+        )?;
         let raw_output = execute(effective_input.clone()).map_err(AgentControlError::Execute)?;
 
         let output_intervention_point_result = self.evaluate_intervention_point(
@@ -823,7 +827,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let value = effective_policy_target(raw_output, &output_intervention_point_result, mode);
+        let value = effective_snapshot_value(
+            raw_output,
+            &output_intervention_point_result,
+            mode,
+            InterceptionPoint::Output,
+        )?;
         Ok(RunResult {
             value,
             input_intervention_point_result,
@@ -932,8 +941,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let effective_args =
-            effective_policy_target(args, &pre_tool_call_intervention_point_result, mode);
+        let effective_args = effective_snapshot_value(
+            args,
+            &pre_tool_call_intervention_point_result,
+            mode,
+            InterceptionPoint::PreToolCall,
+        )?;
         Ok((effective_args, pre_tool_call_intervention_point_result))
     }
 
@@ -974,8 +987,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let value =
-            effective_policy_target(raw_result, &post_tool_call_intervention_point_result, mode);
+        let value = effective_snapshot_value(
+            raw_result,
+            &post_tool_call_intervention_point_result,
+            mode,
+            InterceptionPoint::PostToolCall,
+        )?;
         Ok((value, post_tool_call_intervention_point_result))
     }
 
@@ -1050,11 +1067,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let effective_request = effective_policy_target(
+        let effective_request = effective_snapshot_value(
             model_request,
             &pre_model_call_intervention_point_result,
             mode,
-        );
+            InterceptionPoint::PreModelCall,
+        )?;
         let raw_response =
             execute(effective_request.clone()).map_err(AgentControlError::Execute)?;
 
@@ -1074,11 +1092,12 @@ impl AgentControl {
             resolver,
         )?;
 
-        let value = effective_policy_target(
+        let value = effective_snapshot_value(
             raw_response,
             &post_model_call_intervention_point_result,
             mode,
-        );
+            InterceptionPoint::PostModelCall,
+        )?;
         Ok(ModelRunResult {
             value,
             pre_model_call_intervention_point_result,

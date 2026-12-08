@@ -164,7 +164,7 @@ fn invalid_transform(detail: &str) -> (agent_hooks::HostError, String) {
     (agent_hooks::HostError::TransformInvalid, detail.to_string())
 }
 
-fn snapshot_with_transformed_target(
+pub(super) fn snapshot_with_transformed_target(
     input: &JsonValue,
     transformed: &JsonValue,
 ) -> Result<JsonValue, (agent_hooks::HostError, String)> {

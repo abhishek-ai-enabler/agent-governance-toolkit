@@ -95,6 +95,16 @@ checks its size and depth limits. Evaluate-only mode validates the proposed
 transform but does not apply it. AGT retains its historical policy-input
 digests rather than claiming the Agent Hooks default context identity profile.
 
+Rust `run`, `run_tool` and `run_model` helpers map transformed targets back
+into the enclosing input, arguments, request or response. A target selecting
+a nested field changes only that field, including array elements,
+bracket-string fields and JSON null replacements. The remaining fields are
+preserved, and post-call snapshots carry the effective values passed to the
+callable. A transform that removes the guarded snapshot field fails closed
+with `host_error:transform_invalid`. Evaluate-only mode still passes through
+the original values. The lower-level `effective_policy_target` helper returns
+only the selected target and does not reconstruct its enclosing object.
+
 The C ABI lives in `sdk/rust/src/ffi.rs` and builds
 `libagent_control_specification.so` on Linux. It belongs to the host SDK because
 it applies host behavior before returning a result to .NET. A liftable deny

@@ -1,4 +1,4 @@
-use super::evaluation::{identity, with_transformed_target};
+use super::evaluation::{identity, snapshot_with_transformed_target, with_transformed_target};
 use super::HostEvaluation;
 use super::{
     AgentControlBlocked, AgentControlInterruption, AgentControlSuspended, ApprovalOutcome,
@@ -213,6 +213,61 @@ pub(super) fn effective_policy_target(
     } else {
         raw
     }
+}
+
+pub(super) fn effective_snapshot_value(
+    raw: JsonValue,
+    result: &HostEvaluation,
+    mode: EnforcementMode,
+    point: InterceptionPoint,
+) -> Result<JsonValue, AgentControlInterruption> {
+    if mode != EnforcementMode::Enforce || result.verdict.decision != Decision::Transform {
+        return Ok(raw);
+    }
+    let pointer = match point {
+        InterceptionPoint::AgentStartup => "/agent",
+        InterceptionPoint::Input => "/input",
+        InterceptionPoint::PreModelCall => "/model_request",
+        InterceptionPoint::PostModelCall => "/model_response",
+        InterceptionPoint::PreToolCall => "/tool_call/args",
+        InterceptionPoint::PostToolCall => "/tool_result",
+        InterceptionPoint::Output => "/output",
+        InterceptionPoint::AgentShutdown => "/summary",
+    };
+    let effective = (|| {
+        let input = result.policy_input.as_ref().ok_or_else(|| {
+            (
+                agent_hooks::HostError::TransformInvalid,
+                "transform result is missing its policy input".to_string(),
+            )
+        })?;
+        let transformed = result.transformed_policy_target.as_ref().ok_or_else(|| {
+            (
+                agent_hooks::HostError::TransformInvalid,
+                "transform result is missing its transformed policy target".to_string(),
+            )
+        })?;
+        let snapshot = snapshot_with_transformed_target(input, transformed)?;
+        snapshot.pointer(pointer).cloned().ok_or_else(|| {
+            (
+                agent_hooks::HostError::TransformInvalid,
+                format!("transformed snapshot is missing the guarded value at {pointer}"),
+            )
+        })
+    })();
+    effective.map_err(|(error, detail)| {
+        blocked(
+            point,
+            &HostEvaluation {
+                verdict: Verdict::host_error(error, Some(detail)),
+                transformed_policy_target: None,
+                policy_input: None,
+                action_identity: None,
+                input_identity: None,
+                enforced_identity: None,
+            },
+        )
+    })
 }
 
 pub(super) fn snapshot_with_value(

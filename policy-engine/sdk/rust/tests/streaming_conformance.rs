@@ -50,8 +50,15 @@ fn manifest_json() -> JsonValue {
 }
 
 fn model_control() -> AgentControl {
+    model_control_with_policy(Arc::new(AllowPolicy), "$snap.model_response")
+}
+
+fn model_control_with_policy(
+    policy: Arc<dyn PolicyDispatcher>,
+    response_target: &str,
+) -> AgentControl {
     let manifest = Manifest::from_yaml_str(
-        r#"agent_control_specification_version: 0.4.0-alpha.1
+        &r#"agent_control_specification_version: 0.4.0-alpha.1
 policies:
   test_policy:
     type: test
@@ -65,15 +72,52 @@ intervention_points:
     policy_target_kind: model_response
     policy:
       id: test_policy
-    policy_target: $snap.model_response"#,
+    policy_target: $snap.model_response"#
+            .replace("$snap.model_response", response_target),
     )
     .unwrap();
     AgentControl::from_manifest_with_dispatchers(
         manifest,
         Some(Arc::new(NoopAnnotator)),
-        Some(Arc::new(AllowPolicy)),
+        Some(policy),
     )
     .unwrap()
+}
+
+#[test]
+fn streaming_guard_preserves_response_for_nested_policy_targets() {
+    struct TransformMessagePolicy;
+
+    impl PolicyDispatcher for TransformMessagePolicy {
+        fn evaluate(
+            &self,
+            invocation: &PreparedPolicyInvocation,
+        ) -> Result<JsonValue, RuntimeError> {
+            if invocation.policy_input().unwrap()["intervention_point"] == "post_model_call" {
+                Ok(json!({
+                    "decision": "transform",
+                    "transform": {"path": "$target.content", "value": "[redacted]"}
+                }))
+            } else {
+                Ok(json!({"decision": "allow"}))
+            }
+        }
+    }
+
+    let control = model_control_with_policy(
+        Arc::new(TransformMessagePolicy),
+        "$snap.model_response.choices[0].message",
+    );
+    let input = read_fixture("inputs/allow_text_only.sse");
+    let result = control
+        .run_model_stream(json!({"messages": []}), |_| input.clone())
+        .unwrap();
+    assert_eq!(result.original_bytes, input);
+    assert_eq!(
+        result.value["choices"][0]["message"]["content"],
+        json!("[redacted]")
+    );
+    assert_eq!(result.bytes, read_fixture("inputs/synth_text.expected.sse"));
 }
 
 #[test]

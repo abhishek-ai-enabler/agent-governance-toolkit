@@ -388,6 +388,178 @@ fn run_allows_and_blocks_input_denial_before_execute() {
 }
 
 #[test]
+fn nested_transforms_preserve_the_surrounding_input_and_output() {
+    for mode in [EnforcementMode::Enforce, EnforcementMode::EvaluateOnly] {
+        let policy = Arc::new(QueuePolicy::with_responses([
+            json!({
+                "decision": "transform",
+                "transform": {"path": "$target", "value": null}
+            }),
+            json!({
+                "decision": "transform",
+                "transform": {"path": "$target", "value": "redacted"}
+            }),
+        ]));
+        let manifest = run_manifest()
+            .replace("$snap.input", "$snap.input.items[0][\"a/b\"]")
+            .replace("$snap.output", "$snap.output.text");
+        let control = build_control(&manifest, policy);
+        let expected_input = if mode == EnforcementMode::Enforce {
+            json!({"items": [{"a/b": null}], "keep": true})
+        } else {
+            json!({"items": [{"a/b": "secret"}], "keep": true})
+        };
+        let result = control
+            .run_with_options(
+                json!({"items": [{"a/b": "secret"}], "keep": true}),
+                RunOptions::new().with_mode(mode),
+                |input| {
+                    assert_eq!(input, expected_input);
+                    json!({"text": "secret", "keep": true})
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            result.value,
+            json!({
+                "text": if mode == EnforcementMode::Enforce { "redacted" } else { "secret" },
+                "keep": true
+            })
+        );
+        assert_eq!(
+            result
+                .output_intervention_point_result
+                .policy_input
+                .unwrap()["snapshot"]["input"],
+            expected_input
+        );
+    }
+}
+
+#[test]
+fn nested_tool_transforms_preserve_arguments_and_results() {
+    let policy = Arc::new(QueuePolicy::with_responses([
+        json!({
+            "decision": "transform",
+            "transform": {"path": "$target", "value": "safe"}
+        }),
+        json!({
+            "decision": "transform",
+            "transform": {"path": "$target", "value": "redacted"}
+        }),
+    ]));
+    let manifest = tool_manifest("$snap.tool_call.args.query").replace(
+        "policy_target: $snap.tool_result",
+        "policy_target: $snap.tool_result.answer",
+    );
+    let control = build_control(&manifest, policy);
+    let result = control
+        .run_tool("search", json!({"query": "unsafe", "limit": 3}), |args| {
+            assert_eq!(args, json!({"query": "safe", "limit": 3}));
+            json!({"answer": "secret", "count": 1})
+        })
+        .unwrap();
+    assert_eq!(result.value, json!({"answer": "redacted", "count": 1}));
+    assert_eq!(
+        result
+            .post_tool_call_intervention_point_result
+            .policy_input
+            .unwrap()["snapshot"]["tool_call"]["args"],
+        json!({"query": "safe", "limit": 3})
+    );
+}
+
+#[test]
+fn nested_model_transforms_preserve_request_and_response() {
+    let policy = Arc::new(QueuePolicy::with_responses([
+        json!({
+            "decision": "transform",
+            "transform": {"path": "$target", "value": "safe"}
+        }),
+        json!({
+            "decision": "transform",
+            "transform": {"path": "$target", "value": "redacted"}
+        }),
+    ]));
+    let control = build_control(
+        &model_manifest("$snap.model_request.prompt", "$snap.model_response.text"),
+        policy,
+    );
+    let result = control
+        .run_model(json!({"prompt": "unsafe", "temperature": 0}), |request| {
+            assert_eq!(request, json!({"prompt": "safe", "temperature": 0}));
+            json!({"text": "secret", "model": "test"})
+        })
+        .unwrap();
+    assert_eq!(result.value, json!({"text": "redacted", "model": "test"}));
+    assert_eq!(
+        result
+            .post_model_call_intervention_point_result
+            .policy_input
+            .unwrap()["snapshot"]["model_request"],
+        json!({"prompt": "safe", "temperature": 0})
+    );
+}
+
+#[test]
+fn snapshot_root_transform_extracts_the_guarded_input() {
+    let policy = Arc::new(QueuePolicy::with_responses([json!({
+        "decision": "transform",
+        "transform": {"path": "$target.input.text", "value": "safe"}
+    })]));
+    let manifest = run_manifest().replace("$snap.input", "$");
+    let control = build_control(&manifest, policy);
+    let result = control
+        .run(json!({"text": "unsafe", "keep": true}), |input| {
+            assert_eq!(input, json!({"text": "safe", "keep": true}));
+            input
+        })
+        .unwrap();
+    assert_eq!(result.value, json!({"text": "safe", "keep": true}));
+}
+
+#[test]
+fn transform_removing_guarded_arguments_blocks_before_execution() {
+    let policy = Arc::new(QueuePolicy::with_responses([json!({
+        "decision": "transform",
+        "transform": {"path": "$target", "value": {"name": "search"}}
+    })]));
+    let control = build_control(&tool_manifest("$snap.tool_call"), policy);
+    let mut executed = false;
+    let error = control
+        .run_tool("search", json!({"query": "unsafe"}), |_| {
+            executed = true;
+            JsonValue::Null
+        })
+        .unwrap_err();
+    assert!(!executed);
+    assert_eq!(error.intervention_point(), InterceptionPoint::PreToolCall);
+    assert_eq!(
+        error.intervention_point_result().verdict.reason.as_deref(),
+        Some("host_error:transform_invalid")
+    );
+}
+
+#[test]
+fn effective_policy_target_still_returns_only_the_selected_target() {
+    let policy = Arc::new(QueuePolicy::with_responses([json!({
+        "decision": "transform",
+        "transform": {"path": "$target", "value": null}
+    })]));
+    let manifest = run_manifest().replace("$snap.input", "$snap.input.text");
+    let control = build_control(&manifest, policy);
+    let result = control.evaluate_intervention_point(
+        InterceptionPoint::Input,
+        json!({"input": {"text": "secret", "keep": true}}),
+        EnforcementMode::Enforce,
+    );
+    assert_eq!(
+        control.effective_policy_target(json!("secret"), &result, EnforcementMode::Enforce),
+        JsonValue::Null
+    );
+}
+
+#[test]
 fn run_uses_transformed_input_and_output_in_enforce_mode() {
     let policy = Arc::new(QueuePolicy::with_responses([
         json!({
